@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,7 +38,9 @@ fun AetherComposerBar(
     onStop: () -> Unit,
     isRunning: Boolean,
     providerLabel: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isListening: Boolean = false,
+    onVoiceClick: () -> Unit = {}
 ) {
     Column(
         modifier = modifier
@@ -61,7 +63,7 @@ fun AetherComposerBar(
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text(
-                            text = "Aether'a bir görev ver...",
+                            text = if (isListening) "Dinliyorum..." else "Aether'a bir görev ver...",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
@@ -94,31 +96,48 @@ fun AetherComposerBar(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onVoiceClick,
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = if (isListening) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                                contentColor = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Sesli Komut",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
 
-                    val canSend = input.isNotBlank()
-                    IconButton(
-                        onClick = if (isRunning) onStop else onSend,
-                        enabled = isRunning || canSend,
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.iconButtonColors(
-                            containerColor = if (isRunning || canSend) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            contentColor = if (isRunning || canSend) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                            contentDescription = if (isRunning) "Durdur" else "Gönder",
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        val canSend = input.isNotBlank()
+                        IconButton(
+                            onClick = if (isRunning) onStop else onSend,
+                            enabled = isRunning || canSend,
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = if (isRunning || canSend) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (isRunning || canSend) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                                contentDescription = if (isRunning) "Durdur" else "Gönder",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

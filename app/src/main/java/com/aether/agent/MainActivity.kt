@@ -1,11 +1,16 @@
 package com.aether.agent
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,18 +34,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +59,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aether.agent.service.FreeVoiceHelper
 import com.aether.agent.ui.MainViewModel
 import com.aether.agent.ui.SettingsSheet
 import com.aether.core.ui.components.AetherComposerBar
@@ -77,6 +88,24 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
     val state by vm.uiState.collectAsState()
     val accessibilityConnected by vm.isAccessibilityConnected.collectAsState()
     val context = LocalContext.current
+
+    val voiceHelper = remember {
+        FreeVoiceHelper(
+            context = context,
+            onResult = { spoken -> vm.onInputChange(spoken) },
+            onStateChange = { listening -> vm.setListening(listening) }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { voiceHelper.stopListening() }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) voiceHelper.startListening()
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -124,14 +153,70 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            AetherComposerBar(
-                input = state.input,
-                onInputChange = vm::onInputChange,
-                onSend = { vm.sendPrompt() },
-                onStop = vm::stopExecution,
-                isRunning = state.isRunning,
-                providerLabel = "${state.llmConfig.provider.name} • ${state.llmConfig.model.substringAfterLast('/')}"
-            )
+            Column {
+                state.pendingConfirmation?.let { pending ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "Güvenlik Freni (ActionGuard)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = pending.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { vm.resolveConfirmation(false) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("İptal")
+                                }
+                                Button(
+                                    onClick = { vm.resolveConfirmation(true) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Onayla")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AetherComposerBar(
+                    input = state.input,
+                    onInputChange = vm::onInputChange,
+                    onSend = { vm.sendPrompt() },
+                    onStop = vm::stopExecution,
+                    isRunning = state.isRunning,
+                    isListening = state.isListening,
+                    onVoiceClick = {
+                        if (state.isListening) {
+                            voiceHelper.stopListening()
+                        } else if (ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            voiceHelper.startListening()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    providerLabel = "${state.llmConfig.provider.name} • ${state.llmConfig.model.substringAfterLast('/')}"
+                )
+            }
         }
     ) { innerPadding ->
         if (state.messages.isEmpty()) {
@@ -162,6 +247,7 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
             currentConfig = state.llmConfig,
             existingKey = vm.getKeyFor(state.llmConfig.provider),
             isAccessibilityEnabled = accessibilityConnected,
+            isOverlayEnabled = Settings.canDrawOverlays(context),
             onProviderSelected = { provider -> vm.getKeyFor(provider) },
             onSave = vm::saveSettings,
             onOpenAccessibilitySettings = {
@@ -169,6 +255,14 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
                     Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
+                )
+            },
+            onOpenOverlaySettings = {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 )
             },
             onDismiss = vm::closeSettings
@@ -197,9 +291,9 @@ private fun EmptyWelcomeView(
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = if (accessibilityConnected) {
-                "Canlı ekran algılama aktif. Sıfır maliyetli BYOK ve 0-token yerel motorlar hazır."
+                "Canlı ekran algılama ve Akıllı Web Okuyucu aktif. Görevini yaz veya konuş."
             } else {
-                "Sağ üstten Erişilebilirlik Motorunu açtığında ekranını <30ms içinde okuyabilirim."
+                "Web/manga aramaları hemen çalışır; ekran kontrolü için Ayarlar'dan Erişilebilirlik Motorunu aç."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -207,9 +301,9 @@ private fun EmptyWelcomeView(
         Spacer(modifier = Modifier.height(24.dp))
 
         val quickActions = listOf(
-            "Ekranı analiz et (Algı Testi)" to "Mevcut ekrandaki öğeleri <30ms'de ayrıştır",
-            "En popüler mangayı bul" to "Reklamsız doğrudan web okuyucu + çalışma belleği",
-            "Satranç Koçu (0 Token)" to "Stockfish 19 yerel motoruyla en iyi hamleyi göster"
+            "En popüler mangaları bul ve sırala" to "0 tıklama Akıllı Web Okuyucu — reklamsız doğrudan özet",
+            "Ekranı analiz et ve ne gördüğünü söyle" to "Canlı <30ms Accessibility Delta ağacı testi",
+            "Satranç Koçu (Faz 3'te Stockfish 19)" to "0-token yerel motor + HUD hamle oku"
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
