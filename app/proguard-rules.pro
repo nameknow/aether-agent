@@ -19,3 +19,4 @@
 -keep class com.aether.agent.AetherApplication { *; }
 -keep class com.aether.agent.service.AetherAccessibilityService { *; }
 -keep class com.aether.agent.service.SkydiveHudService { *; }
+-keep class com.aether.agent.service.FloatingAssistantService { *; }

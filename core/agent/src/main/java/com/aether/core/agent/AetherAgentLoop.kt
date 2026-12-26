@@ -39,7 +39,7 @@ data class AgentRunResult(
 
 /**
  * Anti-Hallucination Autonomous Agent Loop.
- * Combines Sliding Window + WorkingMemory + ActionGuard + NavigationGuard + Tier-0 SmartWebReader.
+ * Combines Sliding Window + WorkingMemory + ActionGuard + NavigationGuard + Site-Scoped Tier-0 SmartWebReader.
  */
 class AetherAgentLoop(
     private val llm: LlmGateway,
@@ -146,14 +146,18 @@ class AetherAgentLoop(
                 }
 
                 "web_read" -> {
-                    val target = decision.url.ifBlank { decision.text.ifBlank { goal } }
-                    controller.updateHudStatus("Akıllı Web Okuyucu: $target")
-                    val webResult = runCatching { webReader.readUrlOrSearch(target) }.getOrNull()
+                    val currentUrl = screen?.snapshot?.currentUrl.orEmpty()
+                    val target = decision.url.ifBlank { decision.text.ifBlank { currentUrl.ifBlank { goal } } }
+                    controller.updateHudStatus("Akıllı Web Okuyucu: ${target.take(28)}")
+                    val webResult = runCatching {
+                        webReader.readUrlOrSearch(queryOrUrl = target, siteScopeUrl = currentUrl)
+                    }.getOrNull()
                     lastWebContext = if (webResult != null) {
                         buildString {
                             append("WEB_TITLE: ").append(webResult.title).append("\n")
+                            append("SOURCE_URL: ").append(webResult.sourceUrl).append("\n")
                             append("LINKS:\n")
-                            webResult.links.take(12).forEachIndexed { idx, item ->
+                            webResult.links.take(15).forEachIndexed { idx, item ->
                                 append("${idx + 1}. ${item.title} -> ${item.url}\n")
                             }
                             append("TEXT_EXCERPT:\n").append(webResult.cleanText.take(1600))
@@ -163,7 +167,7 @@ class AetherAgentLoop(
                     }
                     val trace = AgentStepTrace(
                         stepNumber = step,
-                        title = "Akıllı Web Okuyucu (0 tıklama)",
+                        title = if (webResult?.usedSearchFallback == true) "Akıllı Web Okuyucu (Site Aramalı)" else "Akıllı Web Okuyucu (0 tıklama)",
                         detail = webResult?.title?.ifBlank { target } ?: "Okunamadı: $target",
                         durationMs = System.currentTimeMillis() - stepStart,
                         tokensUsed = response.totalTokens
@@ -203,7 +207,6 @@ class AetherAgentLoop(
                         continue
                     }
 
-                    // Deterministic ActionGuard safety brake
                     val safety = ActionGuard.evaluate(action)
                     if (safety is SafetyVerdict.RequireConfirmation) {
                         controller.updateHudStatus("Onay bekleniyor: ${decision.label}")
@@ -238,7 +241,20 @@ class AetherAgentLoop(
                     val result = controller.execute(action)
                     if (postActionDelayMs > 0L) delay(postActionDelayMs)
 
-                    // Deterministic Ad & Redirect Shield
+                    // If user asked to open a direct link via open_url, finish cleanly right after opening!
+                    if (action is AgentAction.OpenUrl && result.success && decision.answer.isNotBlank()) {
+                        val trace = AgentStepTrace(
+                            stepNumber = step,
+                            title = "Doğrudan link açıldı",
+                            detail = action.url,
+                            durationMs = System.currentTimeMillis() - stepStart,
+                            tokensUsed = response.totalTokens
+                        )
+                        traces.add(trace)
+                        onStepUpdate(trace)
+                        return AgentRunResult(decision.answer, traces, totalTokens, memory)
+                    }
+
                     val afterScreen = controller.captureScreen()
                     val navCheck = NavigationGuard.checkTransition(
                         expectedPackage = expectedPkg,
@@ -342,10 +358,11 @@ class AetherAgentLoop(
         private val SYSTEM_PROMPT = """
             Sen Aether Android ekran ajanısın. Yalnızca TEK bir geçerli JSON nesnesi döndür; başka metin yazma.
             Kurallar:
-            1. Web/manga/haber/liste araması için tarayıcıda reklamlara tıklamak yerine ÖNCE {"action":"web_read","url":"... veya arama sorgusu"} kullan.
-            2. Ekranda yeni önemli bir bilgi gördüğünde mutlaka "finding" alanına kaydet ki kaydırma sonrası unutma.
-            3. Kara listedeki aksiyonları asla tekrarlama.
-            4. Görev bittiğinde {"action":"finish","answer":"net Türkçe özet"} döndür.
+            1. Kullanıcı "bu sitede en popüler mangayı aç" gibi web/site görevi verdiyse ve CURRENT_URL varsa, reklamlara tıklamak yerine ÖNCE {"action":"web_read","url":"CURRENT_URL veya site içi arama"} ile sayfayı/siteyi tara.
+            2. web_read çıktısında aranan sayfanın/manganın doğrudan linkini bulduğunda ve kullanıcı "aç" dediyse hemen {"action":"open_url","url":"https://...","answer":"En popüler manga olan X açıldı."} döndür — böylece 0 reklam tıklamasıyla tek adımda açılır.
+            3. Ekranda önemli bir bilgi gördüğünde mutlaka "finding" alanına kaydet.
+            4. Kara listedeki aksiyonları asla tekrarlama.
+            5. Görev bittiğinde {"action":"finish","answer":"net Türkçe özet"} döndür.
 
             JSON Şeması:
             {"thought":"kısa neden","finding":"opsiyonel doğrulanmış bilgi","action":"tap|swipe|type|back|home|open_url|web_read|finish","x":0,"y":0,"endX":0,"endY":0,"label":"buton adı","text":"","submit":false,"url":"","answer":""}

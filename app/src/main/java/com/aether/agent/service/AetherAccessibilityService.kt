@@ -24,7 +24,8 @@ import kotlin.coroutines.resume
 
 /**
  * Tier-1 Zero-Latency Perception & Native Action Engine.
- * Streams pruned UI trees in <30ms without spawning slow shell dumps.
+ * Streams pruned UI trees in <30ms AND extracts the active browser URL
+ * so site-scoped tasks ("bu sitede en popüler mangayı aç") work in 2 steps with 0 ad clicks.
  */
 class AetherAccessibilityService : AccessibilityService() {
 
@@ -55,21 +56,29 @@ class AetherAccessibilityService : AccessibilityService() {
 
     fun refreshSnapshot(force: Boolean = true): PrunedScreen? {
         val root = rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        // Ignore our own overlay/app window when capturing the underlying target app if possible
         val now = System.currentTimeMillis()
         if (!force && now - lastCapturedMs < MIN_CAPTURE_INTERVAL_MS) return _latestScreen.value
         lastCapturedMs = now
 
-        val pkg = root.packageName?.toString().orEmpty()
         val raw = ArrayList<UiElement>(64)
-        collectNodes(root, raw, depth = 0)
+        val urlHolder = arrayOf("")
+        collectNodes(root, raw, urlHolder, depth = 0)
+        val detectedUrl = normalizeDetectedUrl(urlHolder[0])
+
         val pruned = DeltaUiPruner.prune(
             packageName = pkg,
             activityName = "",
             rawElements = raw,
             previous = _latestScreen.value?.snapshot,
+            currentUrl = detectedUrl,
             timestampMs = now
         )
         _latestScreen.value = pruned
+        if (pkg != packageName) {
+            _lastExternalScreen.value = pruned
+        }
         return pruned
     }
 
@@ -156,25 +165,42 @@ class AetherAccessibilityService : AccessibilityService() {
 
     private fun openUrl(url: String): ActionResult {
         return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val safeUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
-            ActionResult(true, "URL açıldı: $url")
+            ActionResult(true, "URL açıldı: $safeUrl")
         }.getOrElse {
             ActionResult(false, "URL açılamadı: ${it.message}")
         }
     }
 
-    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<UiElement>, depth: Int) {
+    private fun collectNodes(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<UiElement>,
+        urlHolder: Array<String>,
+        depth: Int
+    ) {
         if (node == null || depth > MAX_TREE_DEPTH || out.size >= MAX_RAW_NODES) return
         if (node.isVisibleToUser) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
+            val text = node.text?.toString().orEmpty()
+            val resId = node.viewIdResourceName.orEmpty().lowercase()
+
+            if (urlHolder[0].isEmpty() && text.isNotBlank()) {
+                val isUrlBar = URL_BAR_ID_HINTS.any { resId.contains(it) } ||
+                    (rect.top < 360 && looksLikeDomainOrUrl(text))
+                if (isUrlBar && looksLikeDomainOrUrl(text)) {
+                    urlHolder[0] = text.trim()
+                }
+            }
+
             out.add(
                 UiElement(
                     id = out.size,
-                    text = node.text?.toString().orEmpty(),
+                    text = text,
                     contentDesc = node.contentDescription?.toString().orEmpty(),
                     role = node.className?.toString().orEmpty(),
                     clickable = node.isClickable,
@@ -185,14 +211,29 @@ class AetherAccessibilityService : AccessibilityService() {
             )
         }
         for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), out, depth + 1)
+            collectNodes(node.getChild(i), out, urlHolder, depth + 1)
         }
+    }
+
+    private fun looksLikeDomainOrUrl(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.contains(" ") || t.length < 4) return false
+        if (t.startsWith("http://") || t.startsWith("https://")) return true
+        return DOMAIN_REGEX.matches(t)
+    }
+
+    private fun normalizeDetectedUrl(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
     }
 
     companion object {
         private const val MIN_CAPTURE_INTERVAL_MS = 180L
         private const val MAX_TREE_DEPTH = 24
         private const val MAX_RAW_NODES = 180
+        private val URL_BAR_ID_HINTS = listOf("url_bar", "location_bar", "omnibox", "address_bar", "url_field")
+        private val DOMAIN_REGEX = Regex("^[a-z0-9.-]+\\.[a-z]{2,}(/.*)?$")
 
         @Volatile
         var instance: AetherAccessibilityService? = null
@@ -204,6 +245,10 @@ class AetherAccessibilityService : AccessibilityService() {
         private val _latestScreen = MutableStateFlow<PrunedScreen?>(null)
         val latestScreen: StateFlow<PrunedScreen?> = _latestScreen.asStateFlow()
 
-        fun latestSnapshot(): ScreenSnapshot? = _latestScreen.value?.snapshot
+        private val _lastExternalScreen = MutableStateFlow<PrunedScreen?>(null)
+        val lastExternalScreen: StateFlow<PrunedScreen?> = _lastExternalScreen.asStateFlow()
+
+        fun latestSnapshot(): ScreenSnapshot? =
+            (_lastExternalScreen.value ?: _latestScreen.value)?.snapshot
     }
 }

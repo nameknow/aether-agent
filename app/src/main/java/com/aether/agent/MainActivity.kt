@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aether.agent.service.FloatingAssistantService
 import com.aether.agent.service.FreeVoiceHelper
 import com.aether.agent.ui.MainViewModel
 import com.aether.agent.ui.SettingsSheet
@@ -85,7 +87,8 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
-    val state by vm.uiState.collectAsState()
+    val local by vm.localState.collectAsState()
+    val runtime by vm.runtimeState.collectAsState()
     val accessibilityConnected by vm.isAccessibilityConnected.collectAsState()
     val context = LocalContext.current
 
@@ -143,6 +146,26 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        if (!Settings.canDrawOverlays(context)) {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            )
+                        } else if (runtime.isOverlayActive) {
+                            FloatingAssistantService.stop(context)
+                        } else {
+                            FloatingAssistantService.start(context)
+                        }
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Yüzen Asistanı Aç/Kapat",
+                            tint = if (runtime.isOverlayActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                     IconButton(onClick = vm::openSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -154,7 +177,7 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
         },
         bottomBar = {
             Column {
-                state.pendingConfirmation?.let { pending ->
+                runtime.pendingConfirmation?.let { pending ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -195,14 +218,14 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
                 }
 
                 AetherComposerBar(
-                    input = state.input,
+                    input = local.input,
                     onInputChange = vm::onInputChange,
                     onSend = { vm.sendPrompt() },
                     onStop = vm::stopExecution,
-                    isRunning = state.isRunning,
-                    isListening = state.isListening,
+                    isRunning = runtime.isRunning,
+                    isListening = local.isListening,
                     onVoiceClick = {
-                        if (state.isListening) {
+                        if (local.isListening) {
                             voiceHelper.stopListening()
                         } else if (ContextCompat.checkSelfPermission(
                                 context,
@@ -214,17 +237,29 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
-                    providerLabel = "${state.llmConfig.provider.name} • ${state.llmConfig.model.substringAfterLast('/')}"
+                    providerLabel = "${runtime.llmConfig.provider.name} • ${runtime.llmConfig.model.substringAfterLast('/')}"
                 )
             }
         }
     ) { innerPadding ->
-        if (state.messages.isEmpty()) {
+        if (runtime.messages.isEmpty()) {
             EmptyWelcomeView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
                 accessibilityConnected = accessibilityConnected,
+                onLaunchFloatingOverlay = {
+                    if (Settings.canDrawOverlays(context)) {
+                        FloatingAssistantService.start(context)
+                    } else {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                    }
+                },
                 onQuickPrompt = { vm.sendPrompt(it) }
             )
         } else {
@@ -235,17 +270,17 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                items(state.messages, key = { it.id }) { msg ->
+                items(runtime.messages, key = { it.id }) { msg ->
                     ChatMessageRow(msg)
                 }
             }
         }
     }
 
-    if (state.showSettings) {
+    if (local.showSettings) {
         SettingsSheet(
-            currentConfig = state.llmConfig,
-            existingKey = vm.getKeyFor(state.llmConfig.provider),
+            currentConfig = runtime.llmConfig,
+            existingKey = vm.getKeyFor(runtime.llmConfig.provider),
             isAccessibilityEnabled = accessibilityConnected,
             isOverlayEnabled = Settings.canDrawOverlays(context),
             onProviderSelected = { provider -> vm.getKeyFor(provider) },
@@ -274,6 +309,7 @@ private fun AetherChatScreen(vm: MainViewModel = viewModel()) {
 private fun EmptyWelcomeView(
     modifier: Modifier,
     accessibilityConnected: Boolean,
+    onLaunchFloatingOverlay: () -> Unit,
     onQuickPrompt: (String) -> Unit
 ) {
     Column(
@@ -291,22 +327,45 @@ private fun EmptyWelcomeView(
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = if (accessibilityConnected) {
-                "Canlı ekran algılama ve Akıllı Web Okuyucu aktif. Görevini yaz veya konuş."
+                "Canlı ekran algılama ve Akıllı Web Okuyucu aktif. Yüzen Asistan ile herhangi bir uygulamanın üzerinden yönetebilirsin."
             } else {
                 "Web/manga aramaları hemen çalışır; ekran kontrolü için Ayarlar'dan Erişilebilirlik Motorunu aç."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(modifier = Modifier.height(24.dp))
-
-        val quickActions = listOf(
-            "En popüler mangaları bul ve sırala" to "0 tıklama Akıllı Web Okuyucu — reklamsız doğrudan özet",
-            "Ekranı analiz et ve ne gördüğünü söyle" to "Canlı <30ms Accessibility Delta ağacı testi",
-            "Satranç Koçu (Faz 3'te Stockfish 19)" to "0-token yerel motor + HUD hamle oku"
-        )
+        Spacer(modifier = Modifier.height(22.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onLaunchFloatingOverlay() },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(
+                        text = "✦ Yüzen Asistanı Başlat (Gemini Tarzı Alt Bar)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Chrome, Manga sitesi veya Satranç açıkken ekranın altından anında komut ver",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            val quickActions = listOf(
+                "En popüler mangaları bul ve sırala" to "0 tıklama Akıllı Web Okuyucu — reklamsız doğrudan özet",
+                "Satranç Koçu (0 Token)" to "Yerel motor + Stockfish 19 ile anında en iyi hamle oku"
+            )
+
             quickActions.forEach { (title, subtitle) ->
                 Surface(
                     modifier = Modifier

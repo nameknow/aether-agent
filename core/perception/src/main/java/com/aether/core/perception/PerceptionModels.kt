@@ -29,6 +29,7 @@ data class UiElement(
 data class ScreenSnapshot(
     val packageName: String,
     val activityName: String = "",
+    val currentUrl: String = "",
     val screenHash: String,
     val elements: List<UiElement>,
     val timestampMs: Long

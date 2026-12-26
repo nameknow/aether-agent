@@ -11,8 +11,8 @@ data class PrunedScreen(
 
 /**
  * Strips invisible, zero-area, duplicate, and ad-wrapper UI nodes before sending
- * screen state to the LLM, keeping prompt size compact (<500 tokens) and producing
- * a deterministic screenHash for anti-loop detection.
+ * screen state to the LLM, keeping prompt size compact (<500 tokens), preserving
+ * active browser URLs, and producing a deterministic screenHash for anti-loop detection.
  */
 object DeltaUiPruner {
 
@@ -25,6 +25,7 @@ object DeltaUiPruner {
         activityName: String,
         rawElements: List<UiElement>,
         previous: ScreenSnapshot? = null,
+        currentUrl: String = "",
         timestampMs: Long = System.currentTimeMillis(),
         maxElements: Int = 60
     ): PrunedScreen {
@@ -42,10 +43,11 @@ object DeltaUiPruner {
             filtered.add(el.copy(id = filtered.size + 1))
         }
 
-        val screenHash = computeScreenHash(packageName, filtered)
+        val screenHash = computeScreenHash(packageName, currentUrl, filtered)
         val snapshot = ScreenSnapshot(
             packageName = packageName,
             activityName = activityName,
+            currentUrl = currentUrl,
             screenHash = screenHash,
             elements = filtered,
             timestampMs = timestampMs
@@ -77,9 +79,10 @@ object DeltaUiPruner {
         return AD_KEYWORDS.any { combined.contains(it) }
     }
 
-    private fun computeScreenHash(packageName: String, elements: List<UiElement>): String {
+    private fun computeScreenHash(packageName: String, currentUrl: String, elements: List<UiElement>): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(packageName.toByteArray())
+        digest.update(currentUrl.toByteArray())
         for (el in elements.take(30)) {
             val sig = "|${el.text.take(32)}:${el.contentDesc.take(24)}:${el.clickable}:${el.bounds.centerX / 32},${el.bounds.centerY / 32}"
             digest.update(sig.toByteArray())
@@ -94,6 +97,9 @@ object DeltaUiPruner {
             sb.append(" (").append(snapshot.activityName.substringAfterLast('.')).append(")")
         }
         sb.append(" [hash=").append(snapshot.screenHash).append("]\n")
+        if (snapshot.currentUrl.isNotBlank()) {
+            sb.append("CURRENT_URL: ").append(snapshot.currentUrl).append("\n")
+        }
         for (el in snapshot.elements) {
             val label = when {
                 el.text.isNotBlank() -> el.text.replace("\n", " ").take(64)
@@ -124,6 +130,9 @@ object DeltaUiPruner {
         if (previous == null) return "INITIAL_SCREEN (${current.elements.size} öğe)"
         if (previous.packageName != current.packageName) {
             return "APP_CHANGED: ${previous.packageName} -> ${current.packageName}"
+        }
+        if (previous.currentUrl != current.currentUrl && current.currentUrl.isNotBlank()) {
+            return "URL_CHANGED: ${current.currentUrl}"
         }
         if (previous.screenHash == current.screenHash) {
             return "NO_CHANGE"
